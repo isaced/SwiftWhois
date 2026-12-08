@@ -8,7 +8,7 @@
 import Foundation
 
 /// The data returned from a Whois query
-public struct WhoisData {
+public struct WhoisData: Sendable {
     /// The domain name, e.g. example.com
     public var domainName: String?
 
@@ -32,6 +32,12 @@ public struct WhoisData {
 
     /// The last updated date
     public var updateDate: String?
+
+    /// The dates above as instants, when the registry's text names one. The raw values stay
+    /// because a field that cannot be read is still worth showing, and a wrong guess is not.
+    public var registeredAt: Date? { WhoisDateParser.date(from: creationDate) }
+    public var expiresAt: Date? { WhoisDateParser.date(from: expirationDate) }
+    public var updatedAt: Date? { WhoisDateParser.date(from: updateDate) }
 
     /// The name servers, e.g. ns1.google.com
     public var nameServers: [String]?

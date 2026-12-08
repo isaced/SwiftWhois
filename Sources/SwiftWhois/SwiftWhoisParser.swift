@@ -8,19 +8,25 @@
 import Foundation
 
 struct SwiftWhoisParser {
-    /// Extract the Whois server from the IANA response
+    /// Extract the Whois server from the IANA response. A TLD is pointed at with `refer:` and
+    /// the root database with `whois:`, so either one names a server; a comment line or a web
+    /// address that repeats those words does not.
     static func extractWhoisServer(from response: String) -> String? {
-        let lines = response.split(separator: "\n")
-        
-        for line in lines {
-            if line.lowercased().starts(with: "whois:") {
-                let server = line.split(separator: ":")
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .last
-                return server
-            }
+        for line in response.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.hasPrefix("%") else { continue }
+
+            let parts = trimmed.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+
+            let key = parts[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard key == "refer" || key == "whois" else { continue }
+
+            let value = parts[1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !value.isEmpty, !value.contains("://") else { continue }
+            return value.hasSuffix(".") ? String(value.dropLast()) : value
         }
-        
+
         return nil
     }
     
@@ -47,11 +53,12 @@ struct SwiftWhoisParser {
                 if whoisData.registrarWhoisServer == nil { whoisData.registrarWhoisServer = value }
             case "registrar", "sponsoring registrar":
                 if whoisData.registrar == nil { whoisData.registrar = value }
-            case "creation date", "created", "registration time":
+            case "creation date", "created", "creation time", "registration time", "registered on", "domain create date":
                 if whoisData.creationDate == nil { whoisData.creationDate = value }
-            case "expiration date", "expires on", "registry expiry date", "registrar registration expiration date", "expiration time":
+            case "expiration date", "expiry date", "expires", "expires on", "expires at",
+                 "expiration time", "registry expiry date", "registrar registration expiration date":
                 if whoisData.expirationDate == nil { whoisData.expirationDate = value }
-            case "updated date", "last updated":
+            case "updated date", "last updated", "last modified", "last modified on", "changed":
                 if whoisData.updateDate == nil { whoisData.updateDate = value }
             case "name server":
                 var nameServers = whoisData.nameServers ?? []
