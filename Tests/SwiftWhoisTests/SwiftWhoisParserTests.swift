@@ -18,7 +18,41 @@ status:       ACTIVE
 """)
         XCTAssert(whoisServer == "whois.verisign-grs.com")
     }
-    
+
+    /// IANA points at a TLD's server with `refer:`. Reading only `whois:` left every suffix
+    /// outside the built-in cache with no server found, which looked like a name that could not
+    /// be checked rather than a registry that was never asked.
+    func testExtractWhoisServerFromAReferralLine() throws {
+        let server = try XCTUnwrap(SwiftWhoisParser.extractWhoisServer(from: """
+        % IANA WHOIS server
+        % for more information on IANA, visit http://www.iana.org
+        % This query returned 1 object
+
+        refer:        whois.cnnic.cn
+
+        domain:       CN
+
+        organisation: China Internet Network Information Center (CNNIC)
+        """))
+
+        XCTAssertEqual(server, "whois.cnnic.cn")
+    }
+
+    /// Comment lines and web addresses carry the same keys in prose. Following one of those
+    /// would open a socket to a host the registry never named.
+    func testReferralReadingSkipsCommentsAndWebAddresses() {
+        XCTAssertNil(SwiftWhoisParser.extractWhoisServer(from: """
+        % refer: whois.example.com
+        web: https://www.iana.org/domains/root/db/xxx
+        """))
+        XCTAssertNil(SwiftWhoisParser.extractWhoisServer(from: "whois:\n"))
+        XCTAssertNil(SwiftWhoisParser.extractWhoisServer(from: ""))
+    }
+
+    /// An answer with a trailing dot or in capitals is still the same host.
+    func testReferralValueIsNormalised() throws {
+        XCTAssertEqual(SwiftWhoisParser.extractWhoisServer(from: "refer: WHOIS.Example.COM."), "whois.example.com")
+    }
     func testWhoisParse() throws {
         let whoisResponse = """
         Domain Name: GOOGLE.COM

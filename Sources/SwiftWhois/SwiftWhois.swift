@@ -12,9 +12,12 @@ import Foundation
 */
 public struct SwiftWhois {
 
+    /// IANA answers which server holds a TLD, and is the one address this library always knows.
+    static let ianaServer = "whois.iana.org"
+
     /**
         Cache of TLDs and their Whois servers
-        - Note: This list is not exhaustive, more will be auto-discovered   
+        - Note: This list is not exhaustive, more will be auto-discovered
     */
     static let cacheTldWhoisServer: [String: String] = [
         "com": "whois.verisign-grs.com",
@@ -51,54 +54,113 @@ public struct SwiftWhois {
         "site": "whois.nic.site",
         "xyz": "whois.nic.xyz"
     ]
-    
+
     /**
         Lookup the Whois data for the domain
         - Parameter domain: The domain to query, e.g. "google.com"
         - Parameter server: The Whois server to use, will be found automatically if not provided
+        - Parameter transport: How a query reaches a server. The default opens a socket.
+        - Parameter configuration: How long each hop may take and how large a reply may be
         - Returns: The Whois data
      */
-    public static func lookup(domain: String, server: String? = nil) async throws -> WhoisData? {
+    public static func lookup(
+        domain: String,
+        server: String? = nil,
+        transport: any WhoisTransport = NetworkTransport(),
+        configuration: WhoisConfiguration = .default,
+        addressPolicy: any WhoisAddressPolicy = PublicAddressPolicy()
+    ) async throws -> WhoisData? {
         var whoisServer = server
 
         // Find the Whois server if not provided
-        if whoisServer == nil { 
+        if whoisServer == nil {
             if let cachedWhoisServer = findCachedWhoisServer(for: domain) {
                 whoisServer = cachedWhoisServer
-            }else{
-                whoisServer = try await findWhoisServer(for: domain) 
+            } else {
+                whoisServer = try await findWhoisServer(
+                    for: domain,
+                    transport: transport,
+                    configuration: configuration,
+                    addressPolicy: addressPolicy
+                )
             }
         }
 
         // Return nil if no Whois server was found
         guard let whoisServer = whoisServer else { return nil }
-        
-        // Query the Whois server
-        if let whoisRawData = try await SwiftWhoisNetwork.whoisQuery(domain: domain, server: whoisServer) {
-            return SwiftWhoisParser.parseWhoisResponse(whoisRawData)
-        }
-        return nil
+
+        let reply = try await ask(
+            whoisServer,
+            domain: domain,
+            transport: transport,
+            configuration: configuration,
+            addressPolicy: addressPolicy
+        )
+        return SwiftWhoisParser.parseWhoisResponse(reply)
     }
-    
+
+    /// One hop, with the limits applied: the address is judged before anything connects to it,
+    /// a server that stalls is cut off, and a reply that goes past the cap is refused rather
+    /// than handed back in pieces.
+    static func ask(
+        _ server: String,
+        domain: String,
+        transport: any WhoisTransport,
+        configuration: WhoisConfiguration = .default,
+        addressPolicy: any WhoisAddressPolicy = PublicAddressPolicy()
+    ) async throws -> String {
+        try addressPolicy.validate(server: server)
+
+        let query = WhoisQuery(
+            server: server,
+            request: domain,
+            maxResponseBytes: configuration.maxResponseBytes
+        )
+        let reply = try await WhoisLimits.withTimeout(seconds: configuration.timeout) {
+            try await transport.send(query)
+        }
+        try WhoisLimits.guardSize(reply, limit: configuration.maxResponseBytes)
+        return reply
+    }
+
     /**
         Query the IANA server for the domain
         - Parameter domain: The domain to query
         - Returns: The raw IANA data
     */
-    static func queryIANA(for domain: String) async throws -> String? {
-        return try await SwiftWhoisNetwork.whoisQuery(domain: domain, server: "whois.iana.org")
+    static func queryIANA(
+        for domain: String,
+        transport: any WhoisTransport = NetworkTransport(),
+        configuration: WhoisConfiguration = .default,
+        addressPolicy: any WhoisAddressPolicy = PublicAddressPolicy()
+    ) async throws -> String {
+        try await ask(
+            ianaServer,
+            domain: domain,
+            transport: transport,
+            configuration: configuration,
+            addressPolicy: addressPolicy
+        )
     }
-    
+
     /**
         Find the Whois server for the domain
         - Parameter domain: The domain to query
         - Returns: The Whois server for the domain
     */
-    static func findWhoisServer(for domain: String) async throws -> String? {
-        if let ianaResponse = try await queryIANA(for: domain) {
-            return SwiftWhoisParser.extractWhoisServer(from: ianaResponse)
-        }
-        return nil
+    static func findWhoisServer(
+        for domain: String,
+        transport: any WhoisTransport = NetworkTransport(),
+        configuration: WhoisConfiguration = .default,
+        addressPolicy: any WhoisAddressPolicy = PublicAddressPolicy()
+    ) async throws -> String? {
+        let ianaResponse = try await queryIANA(
+            for: domain,
+            transport: transport,
+            configuration: configuration,
+            addressPolicy: addressPolicy
+        )
+        return SwiftWhoisParser.extractWhoisServer(from: ianaResponse)
     }
 
     static func findCachedWhoisServer(for domain: String) -> String? {
